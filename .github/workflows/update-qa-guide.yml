@@ -1,0 +1,62 @@
+name: Update Impalas QA Functional Guide
+
+# Fired remotely by a Jira Automation rule (see README.md) via the GitHub
+# "repository_dispatch" API, every time a story is transitioned to
+# "Checkout QA informal" in the Impalas project.
+on:
+  repository_dispatch:
+    types: [jira-qa-transition]
+  # Lets you trigger a run by hand from the Actions tab while testing,
+  # without needing Jira wired up yet.
+  workflow_dispatch:
+    inputs:
+      issue_key:
+        description: "Jira issue key, e.g. LEAP-222840"
+        required: true
+        type: string
+
+jobs:
+  update-guide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Node (for mermaid-cli)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install mermaid-cli
+        # Pinned version: bump deliberately, don't auto-track latest.
+        run: npm install -g @mermaid-js/mermaid-cli@10.9.1
+
+      - name: Install headless Chromium dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libnss3 libatk-bridge2.0-0 libgtk-3-0 libgbm1 libasound2t64
+
+      - name: Install Python dependencies
+        run: pip install -r scripts/requirements.txt
+
+      - name: Generate and publish QA guide section
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          CONFLUENCE_BASE_URL: ${{ secrets.CONFLUENCE_BASE_URL }}
+          CONFLUENCE_EMAIL: ${{ secrets.CONFLUENCE_EMAIL }}
+          CONFLUENCE_API_TOKEN: ${{ secrets.CONFLUENCE_API_TOKEN }}
+          CONFLUENCE_PAGE_ID: ${{ secrets.CONFLUENCE_PAGE_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-sonnet-5' }}
+          ISSUE_KEY: ${{ github.event.client_payload.issue_key || inputs.issue_key }}
+        run: python scripts/generate_qa_guide.py
