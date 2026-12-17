@@ -41,10 +41,23 @@ Rules:
 4. If the story includes a SOQL/SQL query, Salesforce field path, or similar
    technical lookup a tester would need to verify data (like the CPP query in
    the example), keep it verbatim in a code block.
-5. Output STRICT JSON matching this shape, and nothing else -- no markdown
+5. You are also given a list of EXISTING functionality pages, each with a
+   name and a few keywords. Decide which one this story belongs to, by
+   matching its subject matter -- not just string overlap. If none of the
+   existing pages genuinely cover this story's functionality, propose a
+   short new page name (title case, e.g. "Patient Enrollment Validation")
+   instead of forcing a bad fit. Only propose a new page when you're fairly
+   confident none of the existing ones fit -- when in doubt, prefer an
+   existing page that's a reasonable (if imperfect) match, since creating
+   pages unnecessarily fragments the guide.
+6. Output STRICT JSON matching this shape, and nothing else -- no markdown
    fences around the JSON, no commentary before or after it:
 
 {
+  "page_match": {
+    "name": "string -- exact existing page name from the list, or your proposed new page name",
+    "is_new": true or false
+  },
   "section_title": "string -- short heading for this story's section",
   "storage_format_body": "string -- Confluence storage format (XHTML) body for this section only, starting with a heading",
   "mermaid_diagram": "string or null -- raw Mermaid flowchart source, or null if no diagram is warranted",
@@ -73,6 +86,12 @@ Components: {components}
 Description (flattened from Jira's rich text):
 ---
 {description_text}
+---
+
+Existing functionality pages in the guide (match against these, or propose
+a new one -- see rule 5):
+---
+{known_pages}
 ---
 
 Produce the QA guide section JSON as instructed.
