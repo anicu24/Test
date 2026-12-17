@@ -42,6 +42,7 @@ The easiest way, with no command-line tools:
    - `scripts/generate_qa_guide.py`
    - `scripts/adf_to_text.py`
    - `scripts/prompt_template.md`
+   - `scripts/page_map.json`
    - `scripts/puppeteer-config.json`
    - `scripts/requirements.txt`
 8. Paste each file's content in, **Commit changes** each time.
@@ -110,15 +111,22 @@ into the code itself.
 | `CONFLUENCE_BASE_URL` | `https://novartisdevelop.atlassian.net/wiki` |
 | `CONFLUENCE_EMAIL` | same email as `JIRA_EMAIL` |
 | `CONFLUENCE_API_TOKEN` | the same Atlassian token from Part 2 |
-| `CONFLUENCE_PAGE_ID` | see Part 4a below for how to find this |
+| `CONFLUENCE_SPACE_KEY` | `LEAP` |
+| `CONFLUENCE_PARENT_ID` | see Part 4a below for how to find this |
 | `ANTHROPIC_API_KEY` | your team's Anthropic API key |
 
-### 4a. Finding the Confluence page ID
-1. Open the QA guide page in Confluence
-   (the one at `.../pages/210778685958/Bridge+Validations`).
-2. The long number right after `/pages/` in that web address **is** the
-   page ID — in that example it's `210778685958`.
-3. Use that number as the value for `CONFLUENCE_PAGE_ID`.
+### 4a. Finding the Confluence parent folder ID
+This is the folder the guide's pages live in, not any one page — new
+functionality pages get created inside it automatically.
+1. Open the "QA Functional Guide" folder in Confluence
+   (the one at `.../folder/210779668719/QA+Functional+Guide`).
+2. The long number right after `/folder/` in that web address **is** the
+   folder ID — in that example it's `210779668719`.
+3. Use that number as the value for `CONFLUENCE_PARENT_ID`.
+
+(The existing Bridge Validations page already has its own id tracked inside
+`scripts/page_map.json`, which you uploaded in Part 1 — you don't need to
+add it as a secret.)
 
 ### 4b. The variable (not a secret, slightly different tab)
 1. Still under **Secrets and variables** → **Actions**, click the
