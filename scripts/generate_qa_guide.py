@@ -8,6 +8,12 @@ publishes/updates that section on a single living Confluence page -- the
 Triggered by a GitHub Actions repository_dispatch event carrying an
 ISSUE_KEY; see ../.github/workflows/update-qa-guide.yml and ../README.md.
 
+The guide is not one page: it's a folder of pages, one per functionality
+area (Bridge Validations, etc). Each run asks Claude which existing page
+this story belongs to, or whether it needs a brand new one -- see
+scripts/page_map.json, which this script reads and, when a new page gets
+created, updates and commits back to the repo so future runs know about it.
+
 Required environment variables -- see README.md "Secrets" section for where
 each one comes from and how to scope it minimally:
   JIRA_BASE_URL            e.g. https://novartisdevelop.atlassian.net
@@ -16,7 +22,8 @@ each one comes from and how to scope it minimally:
   CONFLUENCE_BASE_URL      often the same site as Jira, e.g. https://novartisdevelop.atlassian.net/wiki
   CONFLUENCE_EMAIL
   CONFLUENCE_API_TOKEN
-  CONFLUENCE_PAGE_ID       the QA guide page to update (numeric id from its URL)
+  CONFLUENCE_SPACE_KEY     e.g. LEAP
+  CONFLUENCE_PARENT_ID     the folder new pages get created under (numeric id from its URL)
   ANTHROPIC_API_KEY
   ANTHROPIC_MODEL          optional, defaults to claude-sonnet-5
   ISSUE_KEY                e.g. LEAP-222840
@@ -36,6 +43,7 @@ import requests
 from adf_to_text import adf_to_text
 
 PROMPT_TEMPLATE_PATH = Path(__file__).parent / "prompt_template.md"
+PAGE_MAP_PATH = Path(__file__).parent / "page_map.json"
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -79,6 +87,32 @@ def fetch_jira_issue(base_url: str, email: str, token: str, issue_key: str) -> d
 
 
 # --------------------------------------------------------------------------
+# Page map -- which Confluence page each functionality area lives on
+# --------------------------------------------------------------------------
+
+def load_page_map() -> dict:
+    if not PAGE_MAP_PATH.exists():
+        return {}
+    return json.loads(PAGE_MAP_PATH.read_text(encoding="utf-8"))
+
+
+def save_page_map(page_map: dict) -> None:
+    PAGE_MAP_PATH.write_text(
+        json.dumps(page_map, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def format_known_pages(page_map: dict) -> str:
+    if not page_map:
+        return "(none yet -- this will be the first page in the guide)"
+    lines = []
+    for name, entry in page_map.items():
+        keywords = ", ".join(entry.get("keywords", []))
+        lines.append(f"- {name} (keywords: {keywords})")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
 # Claude
 # --------------------------------------------------------------------------
 
@@ -93,7 +127,7 @@ def load_prompts() -> tuple[str, str]:
     return system_prompt, user_template
 
 
-def generate_section(issue: dict, model: str, api_key: str) -> dict:
+def generate_section(issue: dict, page_map: dict, model: str, api_key: str) -> dict:
     system_prompt, user_template = load_prompts()
     user_prompt = user_template.format(
         issue_key=issue["key"],
@@ -102,6 +136,7 @@ def generate_section(issue: dict, model: str, api_key: str) -> dict:
         status=issue["status"],
         components=issue["components"],
         description_text=issue["description_text"] or "(no description provided)",
+        known_pages=format_known_pages(page_map),
     )
 
     resp = requests.post(
@@ -155,6 +190,26 @@ def render_mermaid_png(mermaid_source: str, out_path: Path) -> None:
 # --------------------------------------------------------------------------
 # Confluence
 # --------------------------------------------------------------------------
+
+def create_confluence_page(
+    base_url: str, email: str, token: str, space_key: str, parent_id: str, title: str
+) -> str:
+    """Creates a new, empty page under parent_id and returns its new page id."""
+    resp = requests.post(
+        f"{base_url}/rest/api/content",
+        auth=(email, token),
+        json={
+            "type": "page",
+            "title": title,
+            "space": {"key": space_key},
+            "ancestors": [{"id": parent_id}],
+            "body": {"storage": {"value": "<p></p>", "representation": "storage"}},
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.json()["id"]
+
 
 def get_confluence_page(base_url: str, email: str, token: str, page_id: str) -> dict:
     resp = requests.get(
@@ -239,6 +294,31 @@ def update_confluence_page(
     resp.raise_for_status()
 
 
+def commit_page_map_if_changed(issue_key: str) -> None:
+    """Commits scripts/page_map.json if this run changed it. No-op otherwise.
+    Requires the workflow to grant `permissions: contents: write` and to
+    have checked out with a token that can push (see workflow file)."""
+    diff = subprocess.run(
+        ["git", "diff", "--quiet", "--", str(PAGE_MAP_PATH)]
+    )
+    if diff.returncode == 0:
+        print("No change to page_map.json -- nothing to commit.")
+        return
+
+    subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "github-actions[bot]@users.noreply.github.com"],
+        check=True,
+    )
+    subprocess.run(["git", "add", str(PAGE_MAP_PATH)], check=True)
+    subprocess.run(
+        ["git", "commit", "-m", f"Add new QA guide page mapping for {issue_key}"],
+        check=True,
+    )
+    subprocess.run(["git", "push"], check=True)
+    print("Committed and pushed updated page_map.json.")
+
+
 # --------------------------------------------------------------------------
 # Main
 # --------------------------------------------------------------------------
@@ -251,47 +331,65 @@ def main() -> None:
     conf_base = env("CONFLUENCE_BASE_URL")
     conf_email = env("CONFLUENCE_EMAIL")
     conf_token = env("CONFLUENCE_API_TOKEN")
-    conf_page_id = env("CONFLUENCE_PAGE_ID")
+    conf_space_key = env("CONFLUENCE_SPACE_KEY")
+    conf_parent_id = env("CONFLUENCE_PARENT_ID")
 
     anthropic_key = env("ANTHROPIC_API_KEY")
     anthropic_model = env("ANTHROPIC_MODEL", required=False, default="claude-sonnet-5")
 
     issue_key = env("ISSUE_KEY")
 
-    print(f"[1/5] Fetching {issue_key} from Jira...")
+    print(f"[1/6] Fetching {issue_key} from Jira...")
     issue = fetch_jira_issue(jira_base, jira_email, jira_token, issue_key)
 
-    print("[2/5] Asking Claude to draft the QA guide section...")
-    section = generate_section(issue, anthropic_model, anthropic_key)
+    print("[2/6] Asking Claude to draft the QA guide section and pick a page...")
+    page_map = load_page_map()
+    section = generate_section(issue, page_map, anthropic_model, anthropic_key)
+
+    page_name = section["page_match"]["name"]
+    page_is_new = bool(section["page_match"].get("is_new")) or page_name not in page_map
+
+    if page_is_new:
+        print(f"[3/6] No existing page matched well -- creating '{page_name}'...")
+        new_page_id = create_confluence_page(
+            conf_base, conf_email, conf_token, conf_space_key, conf_parent_id, page_name
+        )
+        page_map[page_name] = {"page_id": new_page_id, "keywords": []}
+        save_page_map(page_map)
+        conf_page_id = new_page_id
+    else:
+        print(f"[3/6] Matched existing page: '{page_name}'.")
+        conf_page_id = page_map[page_name]["page_id"]
 
     diagram_filename = None
     if section.get("mermaid_diagram"):
-        print("[3/5] Rendering Mermaid diagram to PNG...")
+        print("[4/6] Rendering Mermaid diagram to PNG...")
         diagram_filename = f"{issue_key}-flow.png"
         out_path = Path(diagram_filename)
         render_mermaid_png(section["mermaid_diagram"], out_path)
         upload_attachment(conf_base, conf_email, conf_token, conf_page_id, out_path)
     else:
-        print("[3/5] No diagram warranted for this story -- skipping.")
+        print("[4/6] No diagram warranted for this story -- skipping.")
 
-    print("[4/5] Merging section into the QA guide page...")
+    print("[5/6] Merging section into the page and publishing...")
     page = get_confluence_page(conf_base, conf_email, conf_token, conf_page_id)
     existing_body = page["body"]["storage"]["value"]
     section_html = build_section_html(issue_key, section, diagram_filename)
     new_body = merge_into_page_body(existing_body, issue_key, section_html)
-
-    print("[5/5] Publishing updated page to Confluence...")
     update_confluence_page(
         conf_base, conf_email, conf_token, conf_page_id,
         title=page["title"], new_body=new_body, version=page["version"]["number"],
     )
+
+    print("[6/6] Saving page map changes, if any...")
+    commit_page_map_if_changed(issue_key)
 
     if section.get("open_questions"):
         print("NOTE: Claude flagged open questions for QA -- check the page note panel:")
         for q in section["open_questions"]:
             print(f"  - {q}")
 
-    print(f"Done. {issue_key} section published to page {conf_page_id}.")
+    print(f"Done. {issue_key} section published to '{page_name}' (page {conf_page_id}).")
 
 
 if __name__ == "__main__":
